@@ -1,0 +1,30 @@
+<!-- ... existing code ... -->
+<script>
+  // Registrar Service Worker para modo PWA y caché offline básica
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch((err) => {
+        console.warn('No se pudo registrar sw.js:', err);
+      });
+    });
+  }
+
+  // Exportar copia de seguridad de todos los datos locales (costes, alertas, áreas, etc.)
+  function exportLocalBackup() {
+    const backup = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith('tw_')) {
+        backup[key] = localStorage.getItem(key);
+      }
+    }
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `truckway-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+</script>
+<!-- ... existing code ... -->

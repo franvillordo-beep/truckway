@@ -1,0 +1,265 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #090b0e;
+    color: #f1f5f9;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    letter-spacing: 0.01em;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: 'Outfit', system-ui, -apple-system, sans-serif;
+    text-wrap: balance;
+  }
+
+  .font-mono-num,
+  .tw-tabular {
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* High-contrast Day Theme (direct sunlight in cab) */
+html.tw-day-theme {
+  color-scheme: light;
+}
+
+html.tw-day-theme body,
+html.tw-day-theme #root {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+
+html.tw-day-theme .tw-cab-surface {
+  background-color: rgba(255, 255, 255, 0.97) !important;
+  border-color: rgba(15, 23, 42, 0.22) !important;
+  color: #0f172a !important;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.18) !important;
+}
+
+html.tw-day-theme .tw-cab-surface .tw-cab-title {
+  color: #0f172a !important;
+}
+
+html.tw-day-theme .tw-cab-surface .tw-cab-muted {
+  color: #475569 !important;
+}
+
+html.tw-day-theme .tw-cab-surface .tw-cab-kpi-box {
+  background-color: #f1f5f9 !important;
+  border-color: rgba(15, 23, 42, 0.14) !important;
+  color: #0f172a !important;
+}
+
+html.tw-day-theme .tw-cab-input {
+  background-color: #f8fafc !important;
+  border-color: rgba(15, 23, 42, 0.24) !important;
+  color: #0f172a !important;
+}
+
+html.tw-day-theme .tw-cab-input::placeholder {
+  color: #64748b !important;
+}
+
+html.tw-day-theme .tw-cab-btn-ghost {
+  background-color: rgba(15, 23, 42, 0.08) !important;
+  color: #0f172a !important;
+}
+
+html.tw-day-theme .tw-cab-nav {
+  background-color: rgba(255, 255, 255, 0.98) !important;
+  border-top-color: rgba(15, 23, 42, 0.18) !important;
+}
+
+/* OpenStreetMap standard (100% free, no API key) day/night theme */
+.leaflet-container {
+  background-color: #f2efe9 !important;
+  font-family: 'Plus Jakarta Sans', system-ui, sans-serif !important;
+}
+
+.tw-dark-map .leaflet-container {
+  background-color: #0b1120 !important;
+}
+
+.tw-dark-map .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
+}
+
+.map-theme-day .leaflet-container {
+  background-color: #f2efe9 !important;
+}
+
+.leaflet-control-zoom {
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  border-radius: 14px !important;
+  overflow: hidden;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45) !important;
+}
+
+.leaflet-control-zoom a {
+  background-color: #141923 !important;
+  color: #f1f5f9 !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+  width: 48px !important;
+  height: 48px !important;
+  line-height: 48px !important;
+  font-size: 22px !important;
+  font-weight: 700 !important;
+}
+
+.leaflet-control-zoom a:hover {
+  background-color: #1e2636 !important;
+  color: #f59e0b !important;
+}
+
+html.tw-day-theme .leaflet-control-zoom {
+  border-color: rgba(15, 23, 42, 0.25) !important;
+}
+
+html.tw-day-theme .leaflet-control-zoom a {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-bottom-color: rgba(15, 23, 42, 0.14) !important;
+}
+
+.leaflet-control-attribution {
+  background: rgba(9, 11, 14, 0.82) !important;
+  color: #94a3b8 !important;
+  font-size: 10px !important;
+  padding: 2px 6px !important;
+}
+
+.leaflet-control-attribution a {
+  color: #cbd5e1 !important;
+}
+
+.truckway-div-icon {
+  background: transparent;
+  border: none;
+}
+
+.tw-gps-dot {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #2563eb;
+  border: 3px solid #ffffff;
+  box-shadow: 0 0 12px rgba(37, 99, 235, 0.9);
+}
+
+.tw-gps-dot::after {
+  content: '';
+  position: absolute;
+  inset: -10px;
+  border-radius: 9999px;
+  border: 2px solid rgba(59, 130, 246, 0.65);
+  background: rgba(59, 130, 246, 0.22);
+  animation: tw-gps-pulse 1.8s ease-out infinite;
+}
+
+@keyframes tw-gps-pulse {
+  0% {
+    transform: scale(0.5);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+@keyframes tw-sheet-up {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.tw-sheet-animate {
+  animation: tw-sheet-up 0.22s ease-out;
+}
+
+/* Safe area padding for iOS notch / Dynamic Island and Android gesture bar */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.tw-top-safe {
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+}
+
+.tw-bottom-safe {
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
+}
+
+/* Subtle custom dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #090b0e;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #273042;
+  border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Clean PDF Print Layout for Freight Budget */
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  #truckway-print-budget,
+  #truckway-print-budget * {
+    visibility: visible !important;
+  }
+  #truckway-print-budget {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    padding: 24px !important;
+    border: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "TruckWay — Mapa y Copiloto para Camiones",
+  "description": "Aplicación móvil nocturna para transportistas en España y Europa con mapa de alertas y rutas para camiones, áreas de descanso valoradas, calculadora de rentabilidad y copiloto IA.",
+  "requestFramePermissions": ["geolocation", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
