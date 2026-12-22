@@ -147,6 +147,89 @@
         filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.65));
         transition: opacity 0.35s ease;
       }
+      /* Lista desplegable de autocompletado estilo Google Maps (modo nocturno cabina) */
+      .tw-autocomplete-list {
+        position: fixed;
+        z-index: 10050;
+        background: #0f172a;
+        border: 1px solid #334155;
+        border-radius: 14px;
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
+        max-height: 290px;
+        overflow-y: auto;
+        padding: 6px;
+        font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      }
+      .tw-ac-section-title {
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #64748b;
+        padding: 6px 10px 4px;
+      }
+      .tw-autocomplete-item {
+        min-height: 46px;
+        padding: 9px 10px;
+        border-radius: 10px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        color: #f1f5f9;
+        cursor: pointer;
+        transition: background 0.15s ease;
+      }
+      .tw-autocomplete-item:hover,
+      .tw-autocomplete-item:active {
+        background: #1e293b;
+      }
+      .tw-ac-icon {
+        font-size: 16px;
+        line-height: 1.3;
+        flex-shrink: 0;
+      }
+      .tw-ac-text {
+        min-width: 0;
+        flex: 1;
+      }
+      .tw-ac-main {
+        font-size: 14px;
+        font-weight: 700;
+        color: #f8fafc;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .tw-ac-sub {
+        font-size: 12px;
+        color: #94a3b8;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        margin-top: 1px;
+      }
+      .tw-ac-actions {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        flex-shrink: 0;
+      }
+      .tw-ac-action-btn {
+        background: transparent;
+        border: none;
+        color: #94a3b8;
+        font-size: 15px;
+        padding: 6px;
+        border-radius: 8px;
+        cursor: pointer;
+      }
+      .tw-ac-action-btn:hover {
+        background: #334155;
+        color: #f8fafc;
+      }
+      .tw-ac-action-btn.is-fav {
+        color: #facc15;
+      }
     </style>
   </head>
   <body class="bg-[#090B0E] text-[#F1F5F9] antialiased selection:bg-amber-500/30 selection:text-amber-200">
@@ -163,7 +246,7 @@
       }
     </script>
 
-    <!-- Motor de navegación en vivo TruckWay (sin rutas demo falsas) -->
+    <!-- Motor de navegación en vivo + memoria de frecuentes/recientes TruckWay -->
     <script>
       (function () {
         let twNavWatchId = null;
@@ -171,6 +254,7 @@
         let twSimTimer = null;
         let twSimIndex = 0;
         let twIsNavigating = false;
+        let twRouteRemembered = false;
 
         // SVG cenital de camión (cabina azul + remolque blanco + faros)
         function twCreateTruckIcon(headingDeg = 0) {
@@ -274,6 +358,357 @@
           });
         }
 
+        // ============================================================
+        // MEMORIA DE DESTINOS FRECUENTES Y RECIENTES (localStorage)
+        // ============================================================
+        const TW_HISTORY_KEY = 'tw_place_history_v1';
+
+        function twLoadHistory() {
+          try {
+            const raw = localStorage.getItem(TW_HISTORY_KEY);
+            const arr = raw ? JSON.parse(raw) : [];
+            return Array.isArray(arr) ? arr : [];
+          } catch {
+            return [];
+          }
+        }
+
+        function twSaveHistory(list) {
+          try {
+            localStorage.setItem(TW_HISTORY_KEY, JSON.stringify(list.slice(0, 25)));
+          } catch {}
+        }
+
+        function twGuessPlaceIcon(text = '') {
+          const t = text.toLowerCase();
+          if (t.includes('polígono') || t.includes('poligono') || t.includes('nave') || t.includes('industrial') || t.includes('logíst')) return '🏭';
+          if (t.includes('parking') || t.includes('área') || t.includes('area') || t.includes('descanso')) return '🅿️';
+          if (t.includes('repsol') || t.includes('cepsa') || t.includes('bp') || t.includes('shell') || t.includes('gasol')) return '⛽';
+          return '🏙️';
+        }
+
+        function twRecordPlaceInHistory({ label, subTitle = '', lat, lng, role }) {
+          if (!label) return;
+          const list = twLoadHistory();
+          const key = label.trim().toLowerCase();
+          const existing = list.find((item) => item.label.trim().toLowerCase() === key);
+          if (existing) {
+            existing.count = (existing.count || 1) + 1;
+            existing.lastUsed = Date.now();
+            if (lat && lng) {
+              existing.lat = lat;
+              existing.lng = lng;
+            }
+          } else {
+            list.unshift({
+              label,
+              subTitle,
+              lat: lat || null,
+              lng: lng || null,
+              role: role || 'dest',
+              count: 1,
+              fav: false,
+              lastUsed: Date.now()
+            });
+          }
+          twSaveHistory(list);
+        }
+
+        function twToggleFavorite(label) {
+          const list = twLoadHistory();
+          const key = label.trim().toLowerCase();
+          const item = list.find((i) => i.label.trim().toLowerCase() === key);
+          if (item) {
+            item.fav = !item.fav;
+            twSaveHistory(list);
+          }
+        }
+
+        function twRemoveFromHistory(label) {
+          const key = label.trim().toLowerCase();
+          const list = twLoadHistory().filter((i) => i.label.trim().toLowerCase() !== key);
+          twSaveHistory(list);
+        }
+
+        // Autocompletado en tiempo real + Frecuentes + Recientes
+        let twAcDropdown = null;
+        let twAcTimer = null;
+        let twAcActiveInput = null;
+        window.twSelectedPoints = window.twSelectedPoints || { origin: null, dest: null };
+
+        function twCloseAutocomplete() {
+          if (twAcDropdown) {
+            twAcDropdown.remove();
+            twAcDropdown = null;
+          }
+          twAcActiveInput = null;
+        }
+
+        function twSetReactInputValue(inputEl, newValue) {
+          const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+          if (nativeSetter) {
+            nativeSetter.call(inputEl, newValue);
+          } else {
+            inputEl.value = newValue;
+          }
+          inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+          inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+
+        function twPositionDropdown(inputEl) {
+          if (!twAcDropdown || !inputEl) return;
+          const rect = inputEl.getBoundingClientRect();
+          twAcDropdown.style.left = `${Math.max(8, rect.left)}px`;
+          twAcDropdown.style.top = `${rect.bottom + 6}px`;
+          twAcDropdown.style.width = `${Math.min(window.innerWidth - 16, Math.max(250, rect.width))}px`;
+        }
+
+        function twEnsureDropdown(inputEl) {
+          if (!twAcDropdown) {
+            twAcDropdown = document.createElement('div');
+            twAcDropdown.className = 'tw-autocomplete-list';
+            document.body.appendChild(twAcDropdown);
+          }
+          twAcActiveInput = inputEl;
+          twPositionDropdown(inputEl);
+          twAcDropdown.innerHTML = '';
+        }
+
+        function twAppendSectionTitle(text) {
+          const el = document.createElement('div');
+          el.className = 'tw-ac-section-title';
+          el.textContent = text;
+          twAcDropdown.appendChild(el);
+        }
+
+        function twAppendHistoryRow(inputEl, item, role) {
+          const row = document.createElement('div');
+          row.className = 'tw-autocomplete-item';
+          row.innerHTML = `
+            <span class="tw-ac-icon">${item.fav ? '⭐' : twGuessPlaceIcon(item.label + ' ' + (item.subTitle || ''))}</span>
+            <div class="tw-ac-text">
+              <div class="tw-ac-main"></div>
+              <div class="tw-ac-sub"></div>
+            </div>
+            <div class="tw-ac-actions">
+              <button class="tw-ac-action-btn ${item.fav ? 'is-fav' : ''}" data-act="fav" title="Favorito">${item.fav ? '★' : '☆'}</button>
+              <button class="tw-ac-action-btn" data-act="del" title="Quitar">✕</button>
+            </div>
+          `;
+          row.querySelector('.tw-ac-main').textContent = item.label;
+          row.querySelector('.tw-ac-sub').textContent = item.count > 1
+            ? `${item.count} viajes · ${item.subTitle || 'Frecuente'}`
+            : (item.subTitle || 'Reciente');
+
+          const pick = (ev) => {
+            if (ev.target.closest('.tw-ac-action-btn')) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            twSetReactInputValue(inputEl, item.label);
+            window.twSelectedPoints[role] = { label: item.label, lat: item.lat, lng: item.lng };
+            twRecordPlaceInHistory({ ...item, role });
+            if (window.twSelectedPoints.origin && window.twSelectedPoints.dest) {
+              twRouteRemembered = true;
+            }
+            twCloseAutocomplete();
+            injectStartTripButton();
+          };
+          row.addEventListener('mousedown', pick);
+          row.addEventListener('touchstart', pick, { passive: false });
+
+          const favBtn = row.querySelector('[data-act="fav"]');
+          const delBtn = row.querySelector('[data-act="del"]');
+
+          const onFav = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            twToggleFavorite(item.label);
+            twRenderHistoryDropdown(inputEl, role);
+          };
+          const onDel = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            twRemoveFromHistory(item.label);
+            twRenderHistoryDropdown(inputEl, role);
+          };
+          favBtn.addEventListener('mousedown', onFav);
+          favBtn.addEventListener('touchstart', onFav, { passive: false });
+          delBtn.addEventListener('mousedown', onDel);
+          delBtn.addEventListener('touchstart', onDel, { passive: false });
+
+          twAcDropdown.appendChild(row);
+        }
+
+        function twRenderHistoryDropdown(inputEl, role) {
+          const all = twLoadHistory();
+          const favorites = all.filter((i) => i.fav).sort((a, b) => (b.count || 0) - (a.count || 0));
+          const frequent = all.filter((i) => !i.fav && (i.count || 0) >= 2).sort((a, b) => (b.count || 0) - (a.count || 0)).slice(0, 4);
+          const recent = all.filter((i) => !i.fav && (i.count || 0) < 2).sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0)).slice(0, 5);
+
+          if (!favorites.length && !frequent.length && !recent.length && role !== 'origin') {
+            twCloseAutocomplete();
+            return;
+          }
+
+          twEnsureDropdown(inputEl);
+
+          if (role === 'origin') {
+            const gpsRow = document.createElement('div');
+            gpsRow.className = 'tw-autocomplete-item';
+            gpsRow.innerHTML = `
+              <span class="tw-ac-icon">📍</span>
+              <div class="tw-ac-text">
+                <div class="tw-ac-main">Mi ubicación actual</div>
+                <div class="tw-ac-sub">Usar GPS del teléfono</div>
+              </div>
+            `;
+            const useGps = (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              twSetReactInputValue(inputEl, 'Mi ubicación');
+              if ('geolocation' in navigator) {
+                navigator.geolocation.getCurrentPosition((pos) => {
+                  window.twSelectedPoints.origin = {
+                    label: 'Mi ubicación',
+                    lat: pos.coords.latitude,
+                    lng: pos.coords.longitude
+                  };
+                  if (window.twSelectedPoints.origin && window.twSelectedPoints.dest) {
+                    twRouteRemembered = true;
+                  }
+                  injectStartTripButton();
+                });
+              }
+              twCloseAutocomplete();
+            };
+            gpsRow.addEventListener('mousedown', useGps);
+            gpsRow.addEventListener('touchstart', useGps, { passive: false });
+            twAcDropdown.appendChild(gpsRow);
+          }
+
+          if (favorites.length) {
+            twAppendSectionTitle('⭐ Favoritos');
+            favorites.forEach((item) => twAppendHistoryRow(inputEl, item, role));
+          }
+          if (frequent.length) {
+            twAppendSectionTitle('🔁 Frecuentes');
+            frequent.forEach((item) => twAppendHistoryRow(inputEl, item, role));
+          }
+          if (recent.length) {
+            twAppendSectionTitle('🕒 Recientes');
+            recent.forEach((item) => twAppendHistoryRow(inputEl, item, role));
+          }
+        }
+
+        function twRenderSuggestions(inputEl, items, role) {
+          if (!items?.length) {
+            twCloseAutocomplete();
+            return;
+          }
+          twEnsureDropdown(inputEl);
+          twAppendSectionTitle('🔍 Sugerencias');
+
+          items.forEach((item) => {
+            const parts = (item.display_name || '').split(',').map((s) => s.trim());
+            const mainTitle = parts[0] || item.display_name;
+            const subTitle = parts.slice(1, 4).join(', ');
+
+            const row = document.createElement('div');
+            row.className = 'tw-autocomplete-item';
+            row.innerHTML = `
+              <span class="tw-ac-icon">${twGuessPlaceIcon(item.display_name)}</span>
+              <div class="tw-ac-text">
+                <div class="tw-ac-main"></div>
+                <div class="tw-ac-sub"></div>
+              </div>
+            `;
+            row.querySelector('.tw-ac-main').textContent = mainTitle;
+            row.querySelector('.tw-ac-sub').textContent = subTitle;
+
+            const selectHandler = (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const label = subTitle ? `${mainTitle}, ${parts[1] || ''}` : mainTitle;
+              const lat = parseFloat(item.lat);
+              const lng = parseFloat(item.lon);
+              twSetReactInputValue(inputEl, label);
+              window.twSelectedPoints[role] = { label, lat, lng };
+              twRecordPlaceInHistory({ label, subTitle, lat, lng, role });
+              if (window.twSelectedPoints.origin && window.twSelectedPoints.dest) {
+                twRouteRemembered = true;
+              }
+              twCloseAutocomplete();
+              injectStartTripButton();
+            };
+
+            row.addEventListener('mousedown', selectHandler);
+            row.addEventListener('touchstart', selectHandler, { passive: false });
+            twAcDropdown.appendChild(row);
+          });
+        }
+
+        async function twFetchSuggestions(query) {
+          try {
+            const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&accept-language=es&countrycodes=es,fr,pt,de,it,be,nl,ch,at&q=${encodeURIComponent(query)}`;
+            const res = await fetch(url);
+            if (!res.ok) return [];
+            return await res.json();
+          } catch {
+            return [];
+          }
+        }
+
+        function twAttachAutocomplete() {
+          const inputs = document.querySelectorAll('input[type="text"], input:not([type])');
+          inputs.forEach((inp) => {
+            if (inp.dataset.twAcBound === '1') return;
+            const ph = (inp.placeholder || '').toLowerCase();
+            const isOrigin = ph.includes('punto de partida') || ph.includes('origen') || ph.includes('madrid');
+            const isDest = ph.includes('destino') || ph.includes('jonquera');
+            if (!isOrigin && !isDest) return;
+
+            const role = isOrigin ? 'origin' : 'dest';
+            inp.dataset.twAcBound = '1';
+            inp.setAttribute('autocomplete', 'off');
+
+            // Al enfocar el campo vacío -> mostrar favoritos, frecuentes y recientes
+            inp.addEventListener('focus', () => {
+              const q = (inp.value || '').trim();
+              if (q.length < 3) {
+                twRenderHistoryDropdown(inp, role);
+              }
+            });
+
+            inp.addEventListener('input', () => {
+              const q = (inp.value || '').trim();
+              clearTimeout(twAcTimer);
+              if (q.length < 3) {
+                twRenderHistoryDropdown(inp, role);
+                return;
+              }
+              twAcTimer = setTimeout(async () => {
+                const results = await twFetchSuggestions(q);
+                if (document.activeElement === inp) {
+                  twRenderSuggestions(inp, results, role);
+                }
+              }, 350);
+            });
+
+            inp.addEventListener('blur', () => {
+              setTimeout(() => {
+                if (twAcActiveInput === inp) twCloseAutocomplete();
+              }, 200);
+            });
+          });
+        }
+
+        window.addEventListener('resize', () => {
+          if (twAcActiveInput) twPositionDropdown(twAcActiveInput);
+        });
+        window.addEventListener('scroll', () => {
+          if (twAcActiveInput) twPositionDropdown(twAcActiveInput);
+        }, true);
+
         function stopLiveNavigation(hideUi = true) {
           twIsNavigating = false;
           if (twNavWatchId !== null) {
@@ -357,22 +792,34 @@
         }
 
         function twHasOriginAndDest() {
-          if (window.twActiveRoute?.coords?.length) return true;
+          if (window.twActiveRoute?.coords?.length) {
+            twRouteRemembered = true;
+            return true;
+          }
+          if (document.querySelector('.leaflet-interactive')) {
+            return true;
+          }
           const inputs = Array.from(document.querySelectorAll('input[type="text"], input:not([type])'));
-          let hasOrigin = false;
-          let hasDest = false;
-          inputs.forEach((inp) => {
-            const ph = (inp.placeholder || '').toLowerCase();
-            const val = (inp.value || '').trim();
-            if (!val) return;
-            if (ph.includes('punto de partida') || ph.includes('origen') || ph.includes('madrid')) {
-              hasOrigin = true;
+          if (inputs.length >= 2) {
+            let hasOrigin = false;
+            let hasDest = false;
+            inputs.forEach((inp) => {
+              const ph = (inp.placeholder || '').toLowerCase();
+              const val = (inp.value || '').trim();
+              if (!val) return;
+              if (ph.includes('punto de partida') || ph.includes('origen') || ph.includes('madrid')) {
+                hasOrigin = true;
+              }
+              if (ph.includes('destino') || ph.includes('jonquera')) {
+                hasDest = true;
+              }
+            });
+            if (hasOrigin && hasDest) {
+              twRouteRemembered = true;
+              return true;
             }
-            if (ph.includes('destino') || ph.includes('jonquera')) {
-              hasDest = true;
-            }
-          });
-          return hasOrigin && hasDest;
+          }
+          return twRouteRemembered;
         }
 
         function injectStartTripButton() {
@@ -395,15 +842,18 @@
         setInterval(() => {
           injectStartTripButton();
           twCleanOriginDestPlaceholders();
+          twAttachAutocomplete();
         }, 800);
 
         window.addEventListener('DOMContentLoaded', () => {
           injectStartTripButton();
           twCleanOriginDestPlaceholders();
+          twAttachAutocomplete();
         });
         if (document.readyState !== 'loading') {
           injectStartTripButton();
           twCleanOriginDestPlaceholders();
+          twAttachAutocomplete();
         }
       })();
     </script>
