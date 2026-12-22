@@ -52,18 +52,6 @@
         transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1) !important;
       }
 
-      /* Camión fijo en 3.ª persona (parte inferior-central de la pantalla) */
-      .tw-hud-truck-3p {
-        position: fixed;
-        left: 50%;
-        bottom: 120px;
-        transform: translateX(-50%);
-        z-index: 9997;
-        pointer-events: none;
-        filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.65));
-        transition: opacity 0.35s ease;
-      }
-
       /* Degradado de horizonte nocturno suave para evitar bordes duros */
       .tw-horizon-fade {
         position: fixed;
@@ -85,19 +73,19 @@
         background: rgba(15, 23, 42, 0.96);
         border: 1px solid #334155;
         border-radius: 18px;
-        padding: 12px 14px;
+        padding: 10px 12px;
         color: #f8fafc;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 10px;
+        gap: 8px;
         box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
         backdrop-filter: blur(8px);
         font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
       }
       .tw-live-speed {
-        min-width: 62px;
-        height: 62px;
+        min-width: 58px;
+        height: 58px;
         border-radius: 50%;
         background: #0f172a;
         border: 3px solid #38bdf8;
@@ -107,50 +95,57 @@
         justify-content: center;
         font-weight: 800;
         line-height: 1;
+        transition: border-color 0.2s ease, background 0.2s ease;
+      }
+      .tw-live-speed.is-overspeed {
+        border-color: #ef4444;
+        background: rgba(127, 29, 29, 0.75);
       }
       .tw-live-speed span {
-        font-size: 19px;
+        font-size: 18px;
         font-family: 'JetBrains Mono', monospace;
         font-variant-numeric: tabular-nums;
       }
       .tw-live-speed small {
-        font-size: 10px;
+        font-size: 9px;
         color: #94a3b8;
         margin-top: 2px;
       }
       .tw-live-info { flex: 1; min-width: 0; }
       .tw-live-eta {
-        font-size: 18px;
+        font-size: 17px;
         font-weight: 800;
         color: #4ade80;
         font-variant-numeric: tabular-nums;
       }
       .tw-live-sub {
-        font-size: 12px;
+        font-size: 11px;
         color: #cbd5e1;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .tw-live-actions { display: flex; gap: 6px; }
+      .tw-live-actions { display: flex; gap: 5px; }
       .tw-btn-stop {
-        min-height: 44px;
-        padding: 0 14px;
+        min-height: 42px;
+        padding: 0 12px;
         border: none;
         border-radius: 12px;
         background: #dc2626;
         color: #fff;
         font-weight: 700;
+        font-size: 13px;
         cursor: pointer;
       }
       .tw-btn-sim {
-        min-height: 44px;
-        padding: 0 12px;
+        min-height: 42px;
+        padding: 0 10px;
         border: 1px solid #475569;
         border-radius: 12px;
         background: #1e293b;
         color: #e2e8f0;
         font-weight: 700;
+        font-size: 12px;
         cursor: pointer;
       }
 
@@ -237,6 +232,20 @@
       .tw-ac-action-btn.is-fav {
         color: #facc15;
       }
+      /* Camión real posicionado sobre el mapa Leaflet + brújula */
+      .tw-truck-live-marker {
+        width: 56px;
+        height: 56px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.6));
+        transition: transform 0.2s linear;
+        will-change: transform;
+      }
+      .tw-btn-voice-off {
+        opacity: 0.55;
+      }
     </style>
   </head>
   <body class="bg-[#090B0E] text-[#F1F5F9] antialiased selection:bg-amber-500/30 selection:text-amber-200">
@@ -253,22 +262,232 @@
       }
     </script>
 
-    <!-- Motor de navegación en vivo + memoria de frecuentes/recientes TruckWay -->
+    <!-- Motor de navegación en vivo + Wake Lock + Velocidad + Memoria de destinos TruckWay -->
     <script>
       (function () {
         let twNavWatchId = null;
         let twSimTimer = null;
         let twSimIndex = 0;
         let twIsNavigating = false;
+        let twIs3dEnabled = false;
         let twRouteRemembered = false;
+        let twWakeLock = null;
+        let twTruckMarker = null;
+        let twCurrentHeading = 0; // grados 0-359 hacia donde apunta el móvil/camión
+        let twLastPos = null;
+        let twCompassBound = false;
+        let twVoiceEnabled = true;
+        let twDriveStartMs = null;
+        let twLastOverspeedAlertMs = 0;
+        let twLastBreakAlertMs = 0;
+        let twTrailCoords = [];
+        let twTrailLine = null;
+        const twSearchCache = new Map();
+
+        function twSpeak(text) {
+          if (!twVoiceEnabled || !('speechSynthesis' in window)) return;
+          try {
+            window.speechSynthesis.cancel();
+            const utter = new SpeechSynthesisUtterance(text);
+            utter.lang = 'es-ES';
+            utter.rate = 1.02;
+            window.speechSynthesis.speak(utter);
+          } catch {}
+        }
+
+        function twHeadingToCardinal(deg) {
+          const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
+          return dirs[Math.round(((deg % 360) + 360) % 360 / 45) % 8];
+        }
+
+        function twCreateLiveTruckIcon(headingDeg = 0) {
+          return L.divIcon({
+            className: '',
+            html: `
+              <div class="tw-truck-live-marker" style="transform: rotate(${headingDeg}deg)">
+                <svg width="52" height="56" viewBox="0 0 52 56" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <!-- Cono de dirección / visión frontal -->
+                  <path d="M26 24 L8 2 Q26 -4 44 2 Z" fill="rgba(56, 189, 248, 0.28)" />
+                  <g transform="translate(9, 8)">
+                    <rect x="6" y="16" width="22" height="29" rx="3" fill="#f8fafc" stroke="#1e293b" stroke-width="2"/>
+                    <line x1="6" y1="22" x2="28" y2="22" stroke="#cbd5e1" stroke-width="1.5"/>
+                    <rect x="14" y="13" width="6" height="4" fill="#334155"/>
+                    <path d="M8 14V7C8 4.2 10.2 2 13 2H21C23.8 2 26 4.2 26 7V14H8Z" fill="#2563eb" stroke="#0f172a" stroke-width="2"/>
+                    <path d="M10.5 7.5C10.5 6.1 11.6 5 13 5H21C22.4 5 23.5 6.1 23.5 7.5V9.5H10.5V7.5Z" fill="#93c5fd"/>
+                    <rect x="10" y="1.5" width="4" height="2" rx="1" fill="#fde047"/>
+                    <rect x="20" y="1.5" width="4" height="2" rx="1" fill="#fde047"/>
+                  </g>
+                </svg>
+              </div>`,
+            iconSize: [56, 56],
+            iconAnchor: [28, 30]
+          });
+        }
+
+        function twUpdateTruckMarker(lat, lng, headingDeg) {
+          const mapInstance = window.map || window.twMap;
+          if (!mapInstance || typeof L === 'undefined') return;
+          if (!twTruckMarker) {
+            twTruckMarker = L.marker([lat, lng], {
+              icon: twCreateLiveTruckIcon(headingDeg),
+              zIndexOffset: 1000
+            }).addTo(mapInstance);
+          } else {
+            twTruckMarker.setLatLng([lat, lng]);
+            twTruckMarker.setIcon(twCreateLiveTruckIcon(headingDeg));
+          }
+        }
+
+        function twUpdateTrail(lat, lng) {
+          const mapInstance = window.map || window.twMap;
+          if (!mapInstance || typeof L === 'undefined') return;
+          twTrailCoords.push([lat, lng]);
+          if (twTrailCoords.length > 200) twTrailCoords.shift();
+          if (!twTrailLine) {
+            twTrailLine = L.polyline(twTrailCoords, {
+              color: '#38bdf8',
+              weight: 4,
+              opacity: 0.55,
+              dashArray: '6, 8'
+            }).addTo(mapInstance);
+          } else {
+            twTrailLine.setLatLngs(twTrailCoords);
+          }
+        }
+
+        function twOnOrientation(event) {
+          let heading = null;
+          if (typeof event.webkitCompassHeading === 'number') {
+            // iOS Safari
+            heading = event.webkitCompassHeading;
+          } else if (typeof event.alpha === 'number') {
+            // Android / Chrome
+            heading = (360 - event.alpha) % 360;
+          }
+          if (heading === null || Number.isNaN(heading)) return;
+
+          // Suavizado para evitar temblores en el soporte del salpicadero
+          const diff = ((heading - twCurrentHeading + 540) % 360) - 180;
+          twCurrentHeading = (twCurrentHeading + diff * 0.25 + 360) % 360;
+
+          if (twIsNavigating && twLastPos) {
+            twUpdateTruckMarker(twLastPos.latitude, twLastPos.longitude, twCurrentHeading);
+            const compassEl = document.getElementById('tw-live-compass');
+            if (compassEl) {
+              compassEl.textContent = `${twHeadingToCardinal(twCurrentHeading)} ${Math.round(twCurrentHeading)}°`;
+            }
+          }
+        }
+        function twRenderLiveBar(speedKmh = 0, kmLeft = 0, minLeft = 0, gpsAccuracy = null) {
+          let bar = document.getElementById('tw-live-bar');
+          if (!bar) {
+            bar = document.createElement('div');
+            bar.id = 'tw-live-bar';
+            bar.className = 'tw-live-bar';
+            bar.innerHTML = `
+              <div class="tw-live-speed" id="tw-live-speed-box">
+                <span id="tw-live-kmh">0</span>
+                <small>km/h</small>
+              </div>
+              <div class="tw-live-info">
+                <div class="tw-live-eta" id="tw-live-eta">-- min</div>
+                <div class="tw-live-sub" id="tw-live-sub">Navegación de camión activa</div>
+              </div>
+              <div class="tw-live-actions">
+                <button class="tw-btn-sim" id="tw-btn-voice" title="Voz de cabina">🔊</button>
+                <button class="tw-btn-sim" id="tw-btn-3d" title="Alternar 2D/3D">2D</button>
+                <button class="tw-btn-sim" id="tw-btn-gps" title="Centrar GPS">📍</button>
+                <button class="tw-btn-stop" id="tw-btn-stop">Salir</button>
+              </div>
+            `;
+            document.body.appendChild(bar);
+            document.getElementById('tw-btn-stop').addEventListener('click', () => stopLiveNavigation(true));
+            document.getElementById('tw-btn-3d').addEventListener('click', () => twSetMapPerspective(!twIs3dEnabled));
+            document.getElementById('tw-btn-voice').addEventListener('click', (e) => {
+              twVoiceEnabled = !twVoiceEnabled;
+              e.currentTarget.textContent = twVoiceEnabled ? '🔊' : '🔇';
+              e.currentTarget.classList.toggle('tw-btn-voice-off', !twVoiceEnabled);
+            });
+            document.getElementById('tw-btn-gps').addEventListener('click', () => {
+              const mapInstance = window.map || window.twMap;
+              if ('geolocation' in navigator && mapInstance) {
+                navigator.geolocation.getCurrentPosition((pos) => {
+                  mapInstance.setView([pos.coords.latitude, pos.coords.longitude], 17, { animate: true });
+                });
+              }
+            });
+          }
+
+          const now = Date.now();
+          const isOverspeed = speedKmh > 90;
+          const speedBox = document.getElementById('tw-live-speed-box');
+          if (speedBox) speedBox.classList.toggle('is-overspeed', isOverspeed);
+
+          // Alerta de voz cada 30 s si supera 90 km/h
+          if (isOverspeed && now - twLastOverspeedAlertMs > 30000) {
+            twLastOverspeedAlertMs = now;
+            twSpeak('Atención, exceso de velocidad para camión');
+          }
+
+          // Aviso de pausa CE 561/2006 a las 4h 15m (255 min) de navegación continua
+          const driveMin = twDriveStartMs ? Math.floor((now - twDriveStartMs) / 60000) : 0;
+          if (driveMin >= 255 && now - twLastBreakAlertMs > 900000) {
+            twLastBreakAlertMs = now;
+            twSpeak('Llevas más de cuatro horas de conducción. Planifica tu descanso de cuarenta y cinco minutos.');
+          }
+
+          const h = Math.floor(minLeft / 60);
+          const m = Math.round(minLeft % 60);
+          const active = window.twActiveRoute;
+          document.getElementById('tw-live-kmh').textContent = Math.round(speedKmh);
+          document.getElementById('tw-live-eta').textContent = minLeft > 0 ? (h > 0 ? `${h}h ${m}m` : `${m} min`) : 'En ruta';
+          const dirText = `${twHeadingToCardinal(twCurrentHeading)} ${Math.round(twCurrentHeading)}°`;
+          const accBadge = gpsAccuracy && gpsAccuracy > 60 ? ' · GPS débil' : '';
+          const driveH = Math.floor(driveMin / 60);
+          const driveM = driveMin % 60;
+          const tacografo = twDriveStartMs ? ` · Conducción ${driveH}h${String(driveM).padStart(2, '0')}m` : '';
+          document.getElementById('tw-live-sub').innerHTML = kmLeft > 0
+            ? `${kmLeft.toFixed(1)} km · Rumbo <strong id="tw-live-compass">${dirText}</strong>${tacografo}${accBadge}`
+            : `GPS activo · Rumbo <strong id="tw-live-compass">${dirText}</strong>${tacografo}${accBadge} · Límite 90 km/h`;
+        }
+            window.addEventListener('deviceorientationabsolute', twOnOrientation, true);
+            window.addEventListener('deviceorientation', twOnOrientation, true);
+            twCompassBound = true;
+          } catch {}
+        }
+
+        function twStopCompass() {
+          if (!twCompassBound) return;
+          window.removeEventListener('deviceorientationabsolute', twOnOrientation, true);
+          window.removeEventListener('deviceorientation', twOnOrientation, true);
+          twCompassBound = false;
+        }
+
+        async function twRequestWakeLock() {
+          try {
+            if ('wakeLock' in navigator && !twWakeLock) {
+              twWakeLock = await navigator.wakeLock.request('screen');
+              twWakeLock.addEventListener('release', () => { twWakeLock = null; });
+            }
+          } catch {}
+        }
+
+        function twReleaseWakeLock() {
+          try {
+            if (twWakeLock) {
+              twWakeLock.release();
+              twWakeLock = null;
+            }
+          } catch {}
+        }
 
         function twSetMapPerspective(enabled) {
+          twIs3dEnabled = !!enabled;
           const mapEl = document.querySelector('.leaflet-container');
-          if (!mapEl) return;
-          mapEl.classList.toggle('tw-map-3d-wrap', enabled);
+          if (mapEl) mapEl.classList.toggle('tw-map-3d-wrap', twIs3dEnabled);
 
           let fade = document.getElementById('tw-horizon-fade');
-          if (enabled) {
+          if (twIs3dEnabled) {
             if (!fade) {
               fade = document.createElement('div');
               fade.id = 'tw-horizon-fade';
@@ -278,31 +497,9 @@
           } else if (fade) {
             fade.remove();
           }
-        }
 
-        function twShowThirdPersonTruck(show) {
-          let hudTruck = document.getElementById('tw-hud-truck-3p');
-          if (show) {
-            if (!hudTruck) {
-              hudTruck = document.createElement('div');
-              hudTruck.id = 'tw-hud-truck-3p';
-              hudTruck.className = 'tw-hud-truck-3p';
-              hudTruck.innerHTML = `
-                <svg width="52" height="72" viewBox="0 0 34 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <rect x="6" y="16" width="22" height="29" rx="3" fill="#f8fafc" stroke="#1e293b" stroke-width="2"/>
-                  <line x1="6" y1="22" x2="28" y2="22" stroke="#cbd5e1" stroke-width="1.5"/>
-                  <rect x="14" y="13" width="6" height="4" fill="#334155"/>
-                  <path d="M8 14V7C8 4.2 10.2 2 13 2H21C23.8 2 26 4.2 26 7V14H8Z" fill="#2563eb" stroke="#0f172a" stroke-width="2"/>
-                  <path d="M10.5 7.5C10.5 6.1 11.6 5 13 5H21C22.4 5 23.5 6.1 23.5 7.5V9.5H10.5V7.5Z" fill="#93c5fd"/>
-                  <rect x="10" y="1.5" width="4" height="2" rx="1" fill="#fde047"/>
-                  <rect x="20" y="1.5" width="4" height="2" rx="1" fill="#fde047"/>
-                </svg>`;
-              document.body.appendChild(hudTruck);
-            }
-            hudTruck.style.display = 'block';
-          } else if (hudTruck) {
-            hudTruck.style.display = 'none';
-          }
+          const btn3d = document.getElementById('tw-btn-3d');
+          if (btn3d) btn3d.textContent = twIs3dEnabled ? '2D' : '3D';
         }
 
         function twRenderLiveBar(speedKmh = 0, kmLeft = 0, minLeft = 0) {
@@ -312,7 +509,7 @@
             bar.id = 'tw-live-bar';
             bar.className = 'tw-live-bar';
             bar.innerHTML = `
-              <div class="tw-live-speed">
+              <div class="tw-live-speed" id="tw-live-speed-box">
                 <span id="tw-live-kmh">0</span>
                 <small>km/h</small>
               </div>
@@ -321,22 +518,36 @@
                 <div class="tw-live-sub" id="tw-live-sub">Navegación de camión activa</div>
               </div>
               <div class="tw-live-actions">
-                <button class="tw-btn-sim" id="tw-btn-sim" title="Simular avance">▶ Simular</button>
+                <button class="tw-btn-sim" id="tw-btn-3d" title="Alternar 2D/3D">2D</button>
+                <button class="tw-btn-sim" id="tw-btn-gps" title="Centrar GPS">📍</button>
                 <button class="tw-btn-stop" id="tw-btn-stop">Salir</button>
               </div>
             `;
             document.body.appendChild(bar);
             document.getElementById('tw-btn-stop').addEventListener('click', () => stopLiveNavigation(true));
-            document.getElementById('tw-btn-sim').addEventListener('click', () => startLiveNavigation(true));
+            document.getElementById('tw-btn-3d').addEventListener('click', () => twSetMapPerspective(!twIs3dEnabled));
+            document.getElementById('tw-btn-gps').addEventListener('click', () => {
+              const mapInstance = window.map || window.twMap;
+              if ('geolocation' in navigator && mapInstance) {
+                navigator.geolocation.getCurrentPosition((pos) => {
+                  mapInstance.setView([pos.coords.latitude, pos.coords.longitude], 17, { animate: true });
+                });
+              }
+            });
           }
+
+          const speedBox = document.getElementById('tw-live-speed-box');
+          if (speedBox) speedBox.classList.toggle('is-overspeed', speedKmh > 90);
+
           const h = Math.floor(minLeft / 60);
           const m = Math.round(minLeft % 60);
           const active = window.twActiveRoute;
           document.getElementById('tw-live-kmh').textContent = Math.round(speedKmh);
-          document.getElementById('tw-live-eta').textContent = h > 0 ? `${h}h ${m}m` : `${m} min`;
-          document.getElementById('tw-live-sub').textContent = kmLeft > 0
-            ? `${kmLeft.toFixed(1)} km restantes · ${active?.orderNames || ''}`
-            : 'Navegación de camión activa (3.ª persona)';
+          document.getElementById('tw-live-eta').textContent = minLeft > 0 ? (h > 0 ? `${h}h ${m}m` : `${m} min`) : 'En ruta';
+          const dirText = `${twHeadingToCardinal(twCurrentHeading)} ${Math.round(twCurrentHeading)}°`;
+          document.getElementById('tw-live-sub').innerHTML = kmLeft > 0
+            ? `${kmLeft.toFixed(1)} km · Rumbo <strong id="tw-live-compass">${dirText}</strong> · ${active?.orderNames || ''}`
+            : `GPS activo · Rumbo <strong id="tw-live-compass">${dirText}</strong> · Límite 90 km/h`;
         }
 
         function twCleanOriginDestPlaceholders() {
@@ -427,7 +638,7 @@
           twSaveHistory(list);
         }
 
-        // Autocompletado en tiempo real + Frecuentes + Recientes
+        // Autocompletado en tiempo real + Caché + Frecuentes + Recientes
         let twAcDropdown = null;
         let twAcTimer = null;
         let twAcActiveInput = null;
@@ -562,19 +773,35 @@
             const useGps = (ev) => {
               ev.preventDefault();
               ev.stopPropagation();
-              twSetReactInputValue(inputEl, 'Mi ubicación');
+              twSetReactInputValue(inputEl, 'Buscando GPS...');
               if ('geolocation' in navigator) {
-                navigator.geolocation.getCurrentPosition((pos) => {
-                  window.twSelectedPoints.origin = {
-                    label: 'Mi ubicación',
-                    lat: pos.coords.latitude,
-                    lng: pos.coords.longitude
-                  };
-                  if (window.twSelectedPoints.origin && window.twSelectedPoints.dest) {
-                    twRouteRemembered = true;
-                  }
-                  injectStartTripButton();
-                });
+                navigator.geolocation.getCurrentPosition(
+                  async (pos) => {
+                    const lat = pos.coords.latitude;
+                    const lng = pos.coords.longitude;
+                    let readable = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+                    try {
+                      const rev = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&accept-language=es&lat=${lat}&lon=${lng}`);
+                      if (rev.ok) {
+                        const data = await rev.json();
+                        const addr = data.address || {};
+                        const city = addr.city || addr.town || addr.village || addr.municipality || '';
+                        const road = addr.road || '';
+                        if (city) readable = road ? `${road}, ${city}` : city;
+                      }
+                    } catch {}
+                    twSetReactInputValue(inputEl, readable);
+                    window.twSelectedPoints.origin = { label: readable, lat, lng };
+                    if (window.twSelectedPoints.origin && window.twSelectedPoints.dest) {
+                      twRouteRemembered = true;
+                    }
+                    injectStartTripButton();
+                  },
+                  () => {
+                    twSetReactInputValue(inputEl, '');
+                  },
+                  { enableHighAccuracy: true, timeout: 10000 }
+                );
               }
               twCloseAutocomplete();
             };
@@ -645,11 +872,15 @@
         }
 
         async function twFetchSuggestions(query) {
+          const key = query.trim().toLowerCase();
+          if (twSearchCache.has(key)) return twSearchCache.get(key);
           try {
             const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&accept-language=es&countrycodes=es,fr,pt,de,it,be,nl,ch,at&q=${encodeURIComponent(query)}`;
             const res = await fetch(url);
             if (!res.ok) return [];
-            return await res.json();
+            const data = await res.json();
+            if (Array.isArray(data)) twSearchCache.set(key, data);
+            return data;
           } catch {
             return [];
           }
@@ -707,6 +938,8 @@
 
         function stopLiveNavigation(hideUi = true) {
           twIsNavigating = false;
+          twReleaseWakeLock();
+          twStopCompass();
           if (twNavWatchId !== null) {
             navigator.geolocation.clearWatch(twNavWatchId);
             twNavWatchId = null;
@@ -717,7 +950,12 @@
           }
           if (hideUi) {
             twSetMapPerspective(false);
-            twShowThirdPersonTruck(false);
+            twDriveStartMs = null;
+            twTrailCoords = [];
+            if (twTrailLine) {
+              twTrailLine.remove();
+              twTrailLine = null;
+            }
             const bar = document.getElementById('tw-live-bar');
             if (bar) bar.remove();
             injectStartTripButton();
@@ -730,63 +968,43 @@
 
           stopLiveNavigation(false);
           twIsNavigating = true;
-
-          const startBtn = document.getElementById('tw-start-trip-btn');
-          if (startBtn) startBtn.style.display = 'none';
-
-          // Activar vista 3D limpia a pantalla completa + camión en 3.ª persona
-          twSetMapPerspective(true);
-          twShowThirdPersonTruck(true);
-
-          const totalKm = route?.totalMeters ? route.totalMeters / 1000 : 0;
+          twDriveStartMs = Date.now();
+          twRequestWakeLock();
+          twStartCompass();
+          twSpeak('Navegación de camión iniciada');
           const totalMin = route?.totalSeconds ? route.totalSeconds / 60 : 0;
           twRenderLiveBar(0, totalKm, totalMin);
 
-          if (route?.coords?.length) {
-            if (mapInstance && typeof L !== 'undefined') {
-              const [startLat, startLng] = route.coords[0];
-              mapInstance.setView([startLat, startLng], 18, { animate: true });
-            }
-
-            if (simulate) {
-              twSimIndex = 0;
-              const step = Math.max(1, Math.floor(route.coords.length / 80));
-              twSimTimer = setInterval(() => {
-                if (twSimIndex >= route.coords.length - 1) {
-                  twRenderLiveBar(0, 0, 0);
-                  clearInterval(twSimTimer);
-                  twSimTimer = null;
-                  return;
-                }
-                const nextIdx = Math.min(route.coords.length - 1, twSimIndex + step);
-                const next = route.coords[nextIdx];
-                if (mapInstance) {
-                  mapInstance.panTo(next, { animate: true, duration: 0.35 });
-                }
-                const progress = nextIdx / (route.coords.length - 1);
-                twRenderLiveBar(86, totalKm * (1 - progress), totalMin * (1 - progress));
-                twSimIndex = nextIdx;
-              }, 450);
-              return;
-            }
+          if (route?.coords?.length && mapInstance) {
+            const [startLat, startLng] = route.coords[0];
+            mapInstance.setView([startLat, startLng], 17, { animate: true });
           }
 
           if ('geolocation' in navigator) {
             twNavWatchId = navigator.geolocation.watchPosition(
               (pos) => {
-                const { latitude, longitude, speed } = pos.coords;
+                const { latitude, longitude, speed, heading, accuracy } = pos.coords;
+                twLastPos = { latitude, longitude };
                 const speedKmh = speed && speed > 0 ? speed * 3.6 : 0;
-                if (mapInstance) {
-                  mapInstance.setView([latitude, longitude], 18, { animate: true });
+
+                // Si el camión va en movimiento (> 5 km/h), priorizamos el rumbo real del GPS;
+                // si está parado, usamos la brújula del móvil
+                if (speedKmh > 5 && typeof heading === 'number' && !Number.isNaN(heading)) {
+                  twCurrentHeading = heading;
                 }
-                twRenderLiveBar(speedKmh, totalKm, totalMin);
+
+                twUpdateTruckMarker(latitude, longitude, twCurrentHeading);
+                twUpdateTrail(latitude, longitude);
+                if (mapInstance) {
+                  mapInstance.setView([latitude, longitude], 17, { animate: true });
+                }
+                twRenderLiveBar(speedKmh, totalKm, totalMin, accuracy);
               },
               () => {},
               { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
             );
           }
 
-          // Si React no expone window.map, forzamos zoom cercano simulando clics en "+" de Leaflet
           if (!mapInstance) {
             const zoomInBtn = document.querySelector('.leaflet-control-zoom-in');
             if (zoomInBtn) {
