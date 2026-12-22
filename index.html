@@ -248,6 +248,24 @@
           document.getElementById('tw-live-sub').textContent = `${kmLeft.toFixed(1)} km restantes · ${active?.orderNames || ''}`;
         }
 
+        function stopLiveNavigation(hideUi = true) {
+          twIsNavigating = false;
+          if (twNavWatchId !== null) {
+            navigator.geolocation.clearWatch(twNavWatchId);
+            twNavWatchId = null;
+          }
+          if (twSimTimer) {
+            clearInterval(twSimTimer);
+            twSimTimer = null;
+          }
+          if (hideUi) {
+            twSetMapPerspective(false);
+            const bar = document.getElementById('tw-live-bar');
+            if (bar) bar.remove();
+            injectStartTripButton();
+          }
+        }
+
         function startLiveNavigation(simulate = false) {
           const mapInstance = window.map || window.twMap;
           const route = window.twActiveRoute;
@@ -320,23 +338,23 @@
           }
         }
 
-        function stopLiveNavigation(hideUi = true) {
-          twIsNavigating = false;
-          if (twNavWatchId !== null) {
-            navigator.geolocation.clearWatch(twNavWatchId);
-            twNavWatchId = null;
-          }
-          if (twSimTimer) {
-            clearInterval(twSimTimer);
-            twSimTimer = null;
-          }
-          if (hideUi) {
-            twSetMapPerspective(false);
-            const bar = document.getElementById('tw-live-bar');
-            if (bar) bar.remove();
-            const startBtn = document.getElementById('tw-start-trip-btn');
-            if (startBtn) startBtn.style.display = window.twActiveRoute?.coords?.length ? 'flex' : 'none';
-          }
+        function twHasOriginAndDest() {
+          if (window.twActiveRoute?.coords?.length) return true;
+          const inputs = Array.from(document.querySelectorAll('input[type="text"], input:not([type])'));
+          let hasOrigin = false;
+          let hasDest = false;
+          inputs.forEach((inp) => {
+            const ph = (inp.placeholder || '').toLowerCase();
+            const val = (inp.value || '').trim();
+            if (!val) return;
+            if (ph.includes('punto de partida') || ph.includes('origen') || ph.includes('madrid')) {
+              hasOrigin = true;
+            }
+            if (ph.includes('destino') || ph.includes('jonquera')) {
+              hasDest = true;
+            }
+          });
+          return hasOrigin && hasDest;
         }
 
         function injectStartTripButton() {
@@ -345,11 +363,12 @@
             btn = document.createElement('button');
             btn.id = 'tw-start-trip-btn';
             btn.className = 'tw-start-trip-btn';
+            btn.style.display = 'none';
             btn.innerHTML = '<span>🚀</span><span>Iniciar viaje</span>';
             btn.addEventListener('click', () => startLiveNavigation(false));
             document.body.appendChild(btn);
           }
-          const hasRoute = Boolean(window.twActiveRoute?.coords?.length);
+          const hasRoute = twHasOriginAndDest();
           btn.style.display = hasRoute && !twIsNavigating ? 'flex' : 'none';
         }
 
