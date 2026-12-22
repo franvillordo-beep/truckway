@@ -1,0 +1,443 @@
+<script>
+  // Clave API gratuita de TomTom Developer (travelMode=truck)
+  const TOMTOM_API_KEY = 'VJUZLvtz6MZ3RWCglXgQ4R11mSoJk4ta';
+
+  // Leer perfil real del camión desde localStorage
+  function getTwTruckProfile() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('tw_truck_profile') || '{}');
+      return {
+        height: Number(saved.altura_m || saved.height || 4.0),
+        weightKg: Math.round(Number(saved.peso_t || saved.weight || 40) * 1000),
+        length: Number(saved.longitud_m || saved.length || 16.5),
+        width: Number(saved.ancho_m || saved.width || 2.55),
+        adr: Boolean(saved.adr)
+      };
+    } catch (_) {
+      return { height: 4.0, weightKg: 40000, length: 16.5, width: 2.55, adr: false };
+    }
+  }
+
+  // =========================================================================
+  // MÓDULO MULTIDESTINO (Rutas reales de camión con TomTom + respaldo OSRM)
+  // =========================================================================
+  async function startMultiStopNavigation(stopsArray, optimizeOrder = false) {
+    // stopsArray: ['Málaga', 'Antequera', 'Granada', 'Almería']
+    const cleanStops = (stopsArray || []).map((s) => s.trim()).filter(Boolean);
+    if (cleanStops.length < 2) {
+      return;
+    }
+
+    const mapInstance = window.map || window.twMap;
+    const hud = document.getElementById('tw-nav-hud');
+    const hudInstruction = document.getElementById('tw-nav-instruction');
+    const hudMeta = document.getElementById('tw-nav-meta');
+
+    if (!mapInstance || typeof L === 'undefined') return;
+
+    try {
+      if (hud) hud.classList.remove('hidden');
+      if (hudInstruction) hudInstruction.textContent = `Calculando ruta de camión (${cleanStops.length} puntos)...`;
+      if (hudMeta) hudMeta.textContent = cleanStops.join(' → ');
+
+      // Geocodificar todas las paradas en paralelo
+      const points = await Promise.all(cleanStops.map((place) => twGeocode(place)));
+      const truck = getTwTruckProfile();
+
+      let coords = [];
+      let totalMeters = 0;
+      let totalSeconds = 0;
+      let firstInstruction = '';
+      let isRealTruckRoute = false;
+
+      // 1. Motor principal: TomTom Routing API (travelMode=truck)
+      if (TOMTOM_API_KEY && !TOMTOM_API_KEY.includes('TU_TOMTOM')) {
+        const tomTomLocations = points.map((p) => `${p.lat},${p.lng}`).join(':');
+        let ttUrl = `https://api.tomtom.com/routing/1/calculateRoute/${tomTomLocations}/json?key=${TOMTOM_API_KEY}&travelMode=truck&routeType=fastest&traffic=true&vehicleCommercial=true&instructionsType=text&language=es-ES&vehicleHeight=${truck.height}&vehicleWeight=${truck.weightKg}&vehicleLength=${truck.length}&vehicleWidth=${truck.width}`;
+        if (optimizeOrder && points.length >= 3) {
+          ttUrl += '&computeBestOrder=true';
+        }
+        if (truck.adr) {
+          ttUrl += '&vehicleLoadType=USHazmatClass1';
+        }
+
+        const ttRes = await fetch(ttUrl);
+        if (ttRes.ok) {
+          const ttJson = await ttRes.json();
+          const ttRoute = ttJson.routes?.[0];
+          if (ttRoute?.legs?.length) {
+            ttRoute.legs.forEach((leg) => {
+              (leg.points || []).forEach((pt) => {
+                coords.push([pt.latitude, pt.longitude]);
+              });
+            });
+            totalMeters = ttRoute.summary?.lengthInMeters || 0;
+            totalSeconds = ttRoute.summary?.travelTimeInSeconds || 0;
+            firstInstruction = ttRoute.guidance?.instructions?.[0]?.message || 'Sigue la ruta principal para camiones';
+            isRealTruckRoute = true;
+          }
+        }
+      }
+
+      // 2. Respaldo temporal si falla la red
+      if (!isRealTruckRoute) {
+        const coordStr = points.map((p) => `${p.lng},${p.lat}`).join(';');
+        const endpoint = optimizeOrder && points.length >= 3
+          ? `https://router.project-osrm.org/trip/v1/driving/${coordStr}?source=first&roundtrip=false&overview=full&geometries=geojson&steps=true`
+          : `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&steps=true`;
+
+        const res = await fetch(endpoint);
+        if (!res.ok) throw new Error('Error calculando ruta multidestino');
+        const json = await res.json();
+
+        const route = optimizeOrder && json.trips ? json.trips[0] : json.routes?.[0];
+        if (!route) throw new Error('No se encontró una ruta válida para esas paradas');
+
+        coords = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+        totalMeters = route.distance || 0;
+        totalSeconds = route.duration || 0;
+        firstInstruction = '⚠️ Modo respaldo (OSRM coche). Revisa conexión con TomTom.';
+      }
+
+      // Limpiar ruta anterior
+      if (twNavRouteLayer) mapInstance.removeLayer(twNavRouteLayer);
+      twNavMarkers.forEach((m) => mapInstance.removeLayer(m));
+      twNavMarkers = [];
+
+      // Dibujar ruta estilo Google Maps (borde oscuro + azul brillante)
+      twNavRouteLayer = L.polyline(coords, {
+        color: '#2563eb',
+        weight: 7,
+        opacity: 0.94,
+        lineJoin: 'round',
+        lineCap: 'round'
+      }).addTo(mapInstance);
+
+      points.forEach((pt, idx) => {
+        const label = idx === 0
+          ? `<b>1. Origen:</b> ${pt.label}`
+          : idx === points.length - 1
+            ? `<b>${points.length}. Destino final:</b> ${pt.label}`
+            : `<b>${idx + 1}. Parada intermedia:</b> ${pt.label}`;
+        const marker = L.marker([pt.lat, pt.lng]).addTo(mapInstance).bindPopup(label);
+        twNavMarkers.push(marker);
+      });
+
+      mapInstance.fitBounds(twNavRouteLayer.getBounds(), { padding: [50, 50] });
+
+      const km = (totalMeters / 1000).toFixed(1);
+      const intermediateStops = Math.max(0, points.length - 2);
+      const totalHours = (totalSeconds > 0 ? totalSeconds / 3600 : totalMeters / 1000 / 68) + (intermediateStops * 0.75);
+      const h = Math.floor(totalHours);
+      const min = Math.round((totalHours - h) * 60);
+
+      const orderNames = points.map((p) => p.label).join(' → ');
+      if (hudInstruction) {
+        hudInstruction.textContent = firstInstruction;
+      }
+      if (hudMeta) {
+        const badge = isRealTruckRoute
+          ? `🚛 Ruta camión (${truck.height}m · ${(truck.weightKg / 1000).toFixed(0)}t${truck.adr ? ' · ADR' : ''})`
+          : '⚠️ Ruta coche (respaldo)';
+        hudMeta.textContent = `${badge} · ${orderNames} · ${km} km · ~${h}h ${min}m`;
+      }
+
+      // Guardar la ruta activa para el botón "Iniciar viaje"
+      window.twActiveRoute = {
+        coords,
+        totalMeters,
+        totalSeconds,
+        orderNames,
+        instructions: []
+      };
+      twInjectStartTripButton();
+    } catch (err) {
+      console.error('Error multidestino:', err);
+      if (hudInstruction) hudInstruction.textContent = 'No se pudo calcular la ruta de camión';
+      if (hudMeta) hudMeta.textContent = err.message || 'Inténtalo de nuevo.';
+    }
+  }
+
+  // =========================================================================
+  // MODO NAVEGACIÓN EN VIVO ESTILO GOOGLE MAPS (Camión avanzando en tiempo real)
+  // =========================================================================
+  let twNavWatchId = null;
+  let twTruckMarker = null;
+  let twSimTimer = null;
+  let twSimIndex = 0;
+  let twIsNavigating = false;
+
+<!-- Pegar justo antes de </body> en tu index.html de GitHub -->
+<style>
+  .tw-start-trip-btn {
+    position: fixed;
+    left: 50%;
+    bottom: 84px;
+    transform: translateX(-50%);
+    z-index: 9998;
+    min-height: 52px;
+    padding: 0 24px;
+    border: none;
+    border-radius: 999px;
+    background: linear-gradient(135deg, #16a34a, #15803d);
+    color: #fff;
+    font-size: 16px;
+    font-weight: 800;
+    box-shadow: 0 10px 28px rgba(22, 163, 74, 0.45);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+  .tw-live-bar {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 16px;
+    z-index: 9999;
+    background: rgba(15, 23, 42, 0.96);
+    border: 1px solid #334155;
+    border-radius: 18px;
+    padding: 12px 14px;
+    color: #f8fafc;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(8px);
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+  .tw-live-speed {
+    min-width: 62px;
+    height: 62px;
+    border-radius: 50%;
+    background: #0f172a;
+    border: 3px solid #38bdf8;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+    line-height: 1;
+  }
+  .tw-live-speed span { font-size: 19px; font-variant-numeric: tabular-nums; }
+  .tw-live-speed small { font-size: 10px; color: #94a3b8; margin-top: 2px; }
+  .tw-live-info { flex: 1; min-width: 0; }
+  .tw-live-eta { font-size: 18px; font-weight: 800; color: #4ade80; font-variant-numeric: tabular-nums; }
+  .tw-live-sub { font-size: 12px; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tw-live-actions { display: flex; gap: 6px; }
+  .tw-btn-stop {
+    min-height: 44px;
+    padding: 0 14px;
+    border: none;
+    border-radius: 12px;
+    background: #dc2626;
+    color: #fff;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .tw-btn-sim {
+    min-height: 44px;
+    padding: 0 12px;
+    border: 1px solid #475569;
+    border-radius: 12px;
+    background: #1e293b;
+    color: #e2e8f0;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .tw-truck-marker {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: #2563eb;
+    border: 3px solid #ffffff;
+    box-shadow: 0 4px 14px rgba(37, 99, 235, 0.65);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 22px;
+    transition: transform 0.25s linear;
+  }
+</style>
+
+<script>
+  (function () {
+    let twNavWatchId = null;
+    let twTruckMarker = null;
+    let twSimTimer = null;
+    let twSimIndex = 0;
+    let twIsNavigating = false;
+
+    const TW_DEMO_ROUTE = {
+      orderNames: 'Málaga → Granada (demo)',
+      totalMeters: 130300,
+      totalSeconds: 6060,
+      coords: [
+        [36.7213, -4.4214],
+        [36.8502, -4.3821],
+        [36.9924, -4.3315],
+        [37.0439, -4.1802],
+        [37.1368, -4.0014],
+        [37.1695, -3.7712],
+        [37.1773, -3.5986]
+      ]
+    };
+
+    function twCreateTruckIcon(headingDeg = 0) {
+      return L.divIcon({
+        className: '',
+        html: `<div class="tw-truck-marker" style="transform: rotate(${headingDeg}deg)">🚛</div>`,
+        iconSize: [44, 44],
+        iconAnchor: [22, 22]
+      });
+    }
+
+    function twBearing(lat1, lon1, lat2, lon2) {
+      const toRad = (d) => (d * Math.PI) / 180;
+      const toDeg = (r) => (r * 180) / Math.PI;
+      const dLon = toRad(lon2 - lon1);
+      const y = Math.sin(dLon) * Math.cos(toRad(lat2));
+      const x =
+        Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
+        Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(dLon);
+      return (toDeg(Math.atan2(y, x)) + 360) % 360;
+    }
+
+    function twRenderLiveBar(speedKmh = 0, kmLeft = 0, minLeft = 0) {
+      let bar = document.getElementById('tw-live-bar');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'tw-live-bar';
+        bar.className = 'tw-live-bar';
+        bar.innerHTML = `
+          <div class="tw-live-speed">
+            <span id="tw-live-kmh">0</span>
+            <small>km/h</small>
+          </div>
+          <div class="tw-live-info">
+            <div class="tw-live-eta" id="tw-live-eta">-- min</div>
+            <div class="tw-live-sub" id="tw-live-sub">Navegación de camión activa</div>
+          </div>
+          <div class="tw-live-actions">
+            <button class="tw-btn-sim" id="tw-btn-sim" title="Simular avance">▶ Simular</button>
+            <button class="tw-btn-stop" id="tw-btn-stop">Salir</button>
+          </div>
+        `;
+        document.body.appendChild(bar);
+        document.getElementById('tw-btn-stop').addEventListener('click', () => stopLiveNavigation(true));
+        document.getElementById('tw-btn-sim').addEventListener('click', () => startLiveNavigation(true));
+      }
+      const h = Math.floor(minLeft / 60);
+      const m = Math.round(minLeft % 60);
+      const active = window.twActiveRoute || TW_DEMO_ROUTE;
+      document.getElementById('tw-live-kmh').textContent = Math.round(speedKmh);
+      document.getElementById('tw-live-eta').textContent = h > 0 ? `${h}h ${m}m` : `${m} min`;
+      document.getElementById('tw-live-sub').textContent = `${kmLeft.toFixed(1)} km restantes · ${active.orderNames || ''}`;
+    }
+
+    function startLiveNavigation(simulate = false) {
+      const mapInstance = window.map || window.twMap;
+      const route = window.twActiveRoute || TW_DEMO_ROUTE;
+      if (!route?.coords?.length) return;
+
+      stopLiveNavigation(false);
+      twIsNavigating = true;
+
+      const startBtn = document.getElementById('tw-start-trip-btn');
+      if (startBtn) startBtn.style.display = 'none';
+
+      const totalKm = route.totalMeters / 1000;
+      const totalMin = route.totalSeconds / 60;
+      twRenderLiveBar(0, totalKm, totalMin);
+
+      if (mapInstance && typeof L !== 'undefined') {
+        const [startLat, startLng] = route.coords[0];
+        if (!twTruckMarker) {
+          twTruckMarker = L.marker([startLat, startLng], { icon: twCreateTruckIcon(0), zIndexOffset: 1000 }).addTo(mapInstance);
+        } else {
+          twTruckMarker.setLatLng([startLat, startLng]);
+        }
+        mapInstance.setView([startLat, startLng], 14, { animate: true });
+      }
+
+      if (simulate) {
+        twSimIndex = 0;
+        const step = Math.max(1, Math.floor(route.coords.length / 80));
+        twSimTimer = setInterval(() => {
+          if (twSimIndex >= route.coords.length - 1) {
+            twRenderLiveBar(0, 0, 0);
+            clearInterval(twSimTimer);
+            twSimTimer = null;
+            return;
+          }
+          const curr = route.coords[twSimIndex];
+          const nextIdx = Math.min(route.coords.length - 1, twSimIndex + step);
+          const next = route.coords[nextIdx];
+          const deg = twBearing(curr[0], curr[1], next[0], next[1]);
+
+          if (mapInstance && twTruckMarker) {
+            twTruckMarker.setLatLng(next);
+            twTruckMarker.setIcon(twCreateTruckIcon(deg));
+            mapInstance.panTo(next, { animate: true, duration: 0.35 });
+          }
+
+          const progress = nextIdx / (route.coords.length - 1);
+          twRenderLiveBar(86, totalKm * (1 - progress), totalMin * (1 - progress));
+          twSimIndex = nextIdx;
+        }, 450);
+      } else if ('geolocation' in navigator) {
+        twNavWatchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            const { latitude, longitude, speed, heading } = pos.coords;
+            const speedKmh = speed && speed > 0 ? speed * 3.6 : 0;
+            if (mapInstance && twTruckMarker) {
+              twTruckMarker.setLatLng([latitude, longitude]);
+              twTruckMarker.setIcon(twCreateTruckIcon(heading || 0));
+              mapInstance.panTo([latitude, longitude], { animate: true });
+            }
+            twRenderLiveBar(speedKmh, totalKm, totalMin);
+          },
+          () => {},
+          { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
+        );
+      }
+    }
+
+    function stopLiveNavigation(hideUi = true) {
+      twIsNavigating = false;
+      if (twNavWatchId !== null) {
+        navigator.geolocation.clearWatch(twNavWatchId);
+        twNavWatchId = null;
+      }
+      if (twSimTimer) {
+        clearInterval(twSimTimer);
+        twSimTimer = null;
+      }
+      if (hideUi) {
+        const bar = document.getElementById('tw-live-bar');
+        if (bar) bar.remove();
+        const startBtn = document.getElementById('tw-start-trip-btn');
+        if (startBtn) startBtn.style.display = 'flex';
+      }
+    }
+
+    function injectStartTripButton() {
+      let btn = document.getElementById('tw-start-trip-btn');
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.id = 'tw-start-trip-btn';
+        btn.className = 'tw-start-trip-btn';
+        btn.innerHTML = '<span>🚀</span><span>Iniciar viaje</span>';
+        btn.addEventListener('click', () => startLiveNavigation(false));
+        document.body.appendChild(btn);
+      }
+      btn.style.display = twIsNavigating ? 'none' : 'flex';
+    }
+
+    window.addEventListener('DOMContentLoaded', injectStartTripButton);
+    if (document.readyState !== 'loading') injectStartTripButton();
+  })();
+</script>
