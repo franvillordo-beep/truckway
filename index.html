@@ -130,11 +130,22 @@
         filter: drop-shadow(0 6px 8px rgba(0, 0, 0, 0.55));
         transition: transform 0.25s linear;
       }
-      /* Vista horizontal / inclinada estilo Google Maps */
+      /* Vista horizontal / inclinada 3.ª persona estilo Google Maps */
       .tw-map-3d-wrap {
-        transform: perspective(900px) rotateX(38deg) scale(1.18) !important;
-        transform-origin: center 72% !important;
-        transition: transform 0.6s ease !important;
+        transform: perspective(650px) rotateX(58deg) scale(1.45) !important;
+        transform-origin: center 78% !important;
+        transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1) !important;
+      }
+      /* Camión fijo en 3.ª persona (parte inferior-central de la pantalla) */
+      .tw-hud-truck-3p {
+        position: fixed;
+        left: 50%;
+        bottom: 132px;
+        transform: translateX(-50%);
+        z-index: 9997;
+        pointer-events: none;
+        filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.65));
+        transition: opacity 0.35s ease;
       }
     </style>
   </head>
@@ -188,32 +199,29 @@
           mapEl.classList.toggle('tw-map-3d-wrap', enabled);
         }
 
-        // Limpia textos fijos tipo "Madrid" / "La Jonquera" -> "Punto de partida" / "Destino"
-        function twCleanOriginDestPlaceholders() {
-          const inputs = document.querySelectorAll('input[type="text"], input:not([type])');
-          inputs.forEach((inp) => {
-            const ph = (inp.placeholder || '').toLowerCase();
-            const val = (inp.value || '').trim().toLowerCase();
-            if (ph.includes('madrid') || ph.includes('origen') || val === 'madrid') {
-              inp.placeholder = 'Punto de partida';
-              if (val === 'madrid') inp.value = '';
+        function twShowThirdPersonTruck(show) {
+          let hudTruck = document.getElementById('tw-hud-truck-3p');
+          if (show) {
+            if (!hudTruck) {
+              hudTruck = document.createElement('div');
+              hudTruck.id = 'tw-hud-truck-3p';
+              hudTruck.className = 'tw-hud-truck-3p';
+              hudTruck.innerHTML = `
+                <svg width="52" height="72" viewBox="0 0 34 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <rect x="6" y="16" width="22" height="29" rx="3" fill="#f8fafc" stroke="#1e293b" stroke-width="2"/>
+                  <line x1="6" y1="22" x2="28" y2="22" stroke="#cbd5e1" stroke-width="1.5"/>
+                  <rect x="14" y="13" width="6" height="4" fill="#334155"/>
+                  <path d="M8 14V7C8 4.2 10.2 2 13 2H21C23.8 2 26 4.2 26 7V14H8Z" fill="#2563eb" stroke="#0f172a" stroke-width="2"/>
+                  <path d="M10.5 7.5C10.5 6.1 11.6 5 13 5H21C22.4 5 23.5 6.1 23.5 7.5V9.5H10.5V7.5Z" fill="#93c5fd"/>
+                  <rect x="10" y="1.5" width="4" height="2" rx="1" fill="#fde047"/>
+                  <rect x="20" y="1.5" width="4" height="2" rx="1" fill="#fde047"/>
+                </svg>`;
+              document.body.appendChild(hudTruck);
             }
-            if (ph.includes('jonquera') || ph.includes('destino') || val === 'la jonquera') {
-              inp.placeholder = 'Destino';
-              if (val === 'la jonquera') inp.value = '';
-            }
-          });
-        }
-
-        function twBearing(lat1, lon1, lat2, lon2) {
-          const toRad = (d) => (d * Math.PI) / 180;
-          const toDeg = (r) => (r * 180) / Math.PI;
-          const dLon = toRad(lon2 - lon1);
-          const y = Math.sin(dLon) * Math.cos(toRad(lat2));
-          const x =
-            Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
-            Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(dLon);
-          return (toDeg(Math.atan2(y, x)) + 360) % 360;
+            hudTruck.style.display = 'block';
+          } else if (hudTruck) {
+            hudTruck.style.display = 'none';
+          }
         }
 
         function twRenderLiveBar(speedKmh = 0, kmLeft = 0, minLeft = 0) {
@@ -245,7 +253,25 @@
           const active = window.twActiveRoute;
           document.getElementById('tw-live-kmh').textContent = Math.round(speedKmh);
           document.getElementById('tw-live-eta').textContent = h > 0 ? `${h}h ${m}m` : `${m} min`;
-          document.getElementById('tw-live-sub').textContent = `${kmLeft.toFixed(1)} km restantes · ${active?.orderNames || ''}`;
+          document.getElementById('tw-live-sub').textContent = kmLeft > 0
+            ? `${kmLeft.toFixed(1)} km restantes · ${active?.orderNames || ''}`
+            : 'Navegación de camión activa (3.ª persona)';
+        }
+
+        function twCleanOriginDestPlaceholders() {
+          const inputs = document.querySelectorAll('input[type="text"], input:not([type])');
+          inputs.forEach((inp) => {
+            const ph = (inp.placeholder || '').toLowerCase();
+            const val = (inp.value || '').trim().toLowerCase();
+            if (ph.includes('madrid') || ph.includes('origen') || val === 'madrid') {
+              inp.placeholder = 'Punto de partida';
+              if (val === 'madrid') inp.value = '';
+            }
+            if (ph.includes('jonquera') || ph.includes('destino') || val === 'la jonquera') {
+              inp.placeholder = 'Destino';
+              if (val === 'la jonquera') inp.value = '';
+            }
+          });
         }
 
         function stopLiveNavigation(hideUi = true) {
@@ -260,6 +286,7 @@
           }
           if (hideUi) {
             twSetMapPerspective(false);
+            twShowThirdPersonTruck(false);
             const bar = document.getElementById('tw-live-bar');
             if (bar) bar.remove();
             injectStartTripButton();
@@ -269,7 +296,6 @@
         function startLiveNavigation(simulate = false) {
           const mapInstance = window.map || window.twMap;
           const route = window.twActiveRoute;
-          if (!route?.coords?.length) return;
 
           stopLiveNavigation(false);
           twIsNavigating = true;
@@ -277,58 +303,50 @@
           const startBtn = document.getElementById('tw-start-trip-btn');
           if (startBtn) startBtn.style.display = 'none';
 
-          const totalKm = route.totalMeters / 1000;
-          const totalMin = route.totalSeconds / 60;
-          twRenderLiveBar(0, totalKm, totalMin);
+          // Activar SIEMPRE la vista 3D en 3.ª persona y el camión en pantalla
           twSetMapPerspective(true);
+          twShowThirdPersonTruck(true);
 
-          if (mapInstance && typeof L !== 'undefined') {
-            const [startLat, startLng] = route.coords[0];
-            if (!twTruckMarker) {
-              twTruckMarker = L.marker([startLat, startLng], {
-                icon: twCreateTruckIcon(0),
-                zIndexOffset: 1000
-              }).addTo(mapInstance);
-            } else {
-              twTruckMarker.setLatLng([startLat, startLng]);
+          const totalKm = route?.totalMeters ? route.totalMeters / 1000 : 0;
+          const totalMin = route?.totalSeconds ? route.totalSeconds / 60 : 0;
+          twRenderLiveBar(0, totalKm, totalMin);
+
+          if (route?.coords?.length) {
+            if (mapInstance && typeof L !== 'undefined') {
+              const [startLat, startLng] = route.coords[0];
+              mapInstance.setView([startLat, startLng], 18, { animate: true });
             }
-            mapInstance.setView([startLat, startLng], 17, { animate: true });
+
+            if (simulate) {
+              twSimIndex = 0;
+              const step = Math.max(1, Math.floor(route.coords.length / 80));
+              twSimTimer = setInterval(() => {
+                if (twSimIndex >= route.coords.length - 1) {
+                  twRenderLiveBar(0, 0, 0);
+                  clearInterval(twSimTimer);
+                  twSimTimer = null;
+                  return;
+                }
+                const nextIdx = Math.min(route.coords.length - 1, twSimIndex + step);
+                const next = route.coords[nextIdx];
+                if (mapInstance) {
+                  mapInstance.panTo(next, { animate: true, duration: 0.35 });
+                }
+                const progress = nextIdx / (route.coords.length - 1);
+                twRenderLiveBar(86, totalKm * (1 - progress), totalMin * (1 - progress));
+                twSimIndex = nextIdx;
+              }, 450);
+              return;
+            }
           }
 
-          if (simulate) {
-            twSimIndex = 0;
-            const step = Math.max(1, Math.floor(route.coords.length / 80));
-            twSimTimer = setInterval(() => {
-              if (twSimIndex >= route.coords.length - 1) {
-                twRenderLiveBar(0, 0, 0);
-                clearInterval(twSimTimer);
-                twSimTimer = null;
-                return;
-              }
-              const curr = route.coords[twSimIndex];
-              const nextIdx = Math.min(route.coords.length - 1, twSimIndex + step);
-              const next = route.coords[nextIdx];
-              const deg = twBearing(curr[0], curr[1], next[0], next[1]);
-
-              if (mapInstance && twTruckMarker) {
-                twTruckMarker.setLatLng(next);
-                twTruckMarker.setIcon(twCreateTruckIcon(deg));
-                mapInstance.panTo(next, { animate: true, duration: 0.35 });
-              }
-
-              const progress = nextIdx / (route.coords.length - 1);
-              twRenderLiveBar(86, totalKm * (1 - progress), totalMin * (1 - progress));
-              twSimIndex = nextIdx;
-            }, 450);
-          } else if ('geolocation' in navigator) {
+          if ('geolocation' in navigator) {
             twNavWatchId = navigator.geolocation.watchPosition(
               (pos) => {
-                const { latitude, longitude, speed, heading } = pos.coords;
+                const { latitude, longitude, speed } = pos.coords;
                 const speedKmh = speed && speed > 0 ? speed * 3.6 : 0;
-                if (mapInstance && twTruckMarker) {
-                  twTruckMarker.setLatLng([latitude, longitude]);
-                  twTruckMarker.setIcon(twCreateTruckIcon(heading || 0));
-                  mapInstance.panTo([latitude, longitude], { animate: true });
+                if (mapInstance) {
+                  mapInstance.setView([latitude, longitude], 18, { animate: true });
                 }
                 twRenderLiveBar(speedKmh, totalKm, totalMin);
               },
