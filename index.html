@@ -21,7 +21,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
 
-    <!-- Estilos de navegación en vivo TruckWay -->
+    <!-- Estilos de navegación en vivo, vista 3D limpia y autocompletado TruckWay -->
     <style>
       .tw-start-trip-btn {
         position: fixed;
@@ -44,6 +44,38 @@
         cursor: pointer;
         font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
       }
+
+      /* Vista horizontal / inclinada 3.ª persona (llena toda la pantalla sin corte negro) */
+      .tw-map-3d-wrap {
+        transform: perspective(1100px) rotateX(34deg) scale(1.75) !important;
+        transform-origin: center 92% !important;
+        transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1) !important;
+      }
+
+      /* Camión fijo en 3.ª persona (parte inferior-central de la pantalla) */
+      .tw-hud-truck-3p {
+        position: fixed;
+        left: 50%;
+        bottom: 120px;
+        transform: translateX(-50%);
+        z-index: 9997;
+        pointer-events: none;
+        filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.65));
+        transition: opacity 0.35s ease;
+      }
+
+      /* Degradado de horizonte nocturno suave para evitar bordes duros */
+      .tw-horizon-fade {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 110px;
+        z-index: 450;
+        pointer-events: none;
+        background: linear-gradient(to bottom, rgba(9, 11, 14, 0.88), rgba(9, 11, 14, 0));
+      }
+
       .tw-live-bar {
         position: fixed;
         left: 12px;
@@ -121,32 +153,7 @@
         font-weight: 700;
         cursor: pointer;
       }
-      .tw-truck-marker {
-        width: 48px;
-        height: 48px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        filter: drop-shadow(0 6px 8px rgba(0, 0, 0, 0.55));
-        transition: transform 0.25s linear;
-      }
-      /* Vista horizontal / inclinada 3.ª persona estilo Google Maps */
-      .tw-map-3d-wrap {
-        transform: perspective(650px) rotateX(58deg) scale(1.45) !important;
-        transform-origin: center 78% !important;
-        transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1) !important;
-      }
-      /* Camión fijo en 3.ª persona (parte inferior-central de la pantalla) */
-      .tw-hud-truck-3p {
-        position: fixed;
-        left: 50%;
-        bottom: 132px;
-        transform: translateX(-50%);
-        z-index: 9997;
-        pointer-events: none;
-        filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.65));
-        transition: opacity 0.35s ease;
-      }
+
       /* Lista desplegable de autocompletado estilo Google Maps (modo nocturno cabina) */
       .tw-autocomplete-list {
         position: fixed;
@@ -250,37 +257,27 @@
     <script>
       (function () {
         let twNavWatchId = null;
-        let twTruckMarker = null;
         let twSimTimer = null;
         let twSimIndex = 0;
         let twIsNavigating = false;
         let twRouteRemembered = false;
 
-        // SVG cenital de camión (cabina azul + remolque blanco + faros)
-        function twCreateTruckIcon(headingDeg = 0) {
-          return L.divIcon({
-            className: '',
-            html: `
-              <div class="tw-truck-marker" style="transform: rotate(${headingDeg}deg)">
-                <svg width="34" height="48" viewBox="0 0 34 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <rect x="6" y="16" width="22" height="29" rx="3" fill="#f8fafc" stroke="#1e293b" stroke-width="2"/>
-                  <line x1="6" y1="22" x2="28" y2="22" stroke="#cbd5e1" stroke-width="1.5"/>
-                  <rect x="14" y="13" width="6" height="4" fill="#334155"/>
-                  <path d="M8 14V7C8 4.2 10.2 2 13 2H21C23.8 2 26 4.2 26 7V14H8Z" fill="#2563eb" stroke="#0f172a" stroke-width="2"/>
-                  <path d="M10.5 7.5C10.5 6.1 11.6 5 13 5H21C22.4 5 23.5 6.1 23.5 7.5V9.5H10.5V7.5Z" fill="#93c5fd"/>
-                  <rect x="10" y="1.5" width="4" height="2" rx="1" fill="#fde047"/>
-                  <rect x="20" y="1.5" width="4" height="2" rx="1" fill="#fde047"/>
-                </svg>
-              </div>`,
-            iconSize: [48, 48],
-            iconAnchor: [24, 24]
-          });
-        }
-
         function twSetMapPerspective(enabled) {
           const mapEl = document.querySelector('.leaflet-container');
           if (!mapEl) return;
           mapEl.classList.toggle('tw-map-3d-wrap', enabled);
+
+          let fade = document.getElementById('tw-horizon-fade');
+          if (enabled) {
+            if (!fade) {
+              fade = document.createElement('div');
+              fade.id = 'tw-horizon-fade';
+              fade.className = 'tw-horizon-fade';
+              document.body.appendChild(fade);
+            }
+          } else if (fade) {
+            fade.remove();
+          }
         }
 
         function twShowThirdPersonTruck(show) {
@@ -671,7 +668,6 @@
             inp.dataset.twAcBound = '1';
             inp.setAttribute('autocomplete', 'off');
 
-            // Al enfocar el campo vacío -> mostrar favoritos, frecuentes y recientes
             inp.addEventListener('focus', () => {
               const q = (inp.value || '').trim();
               if (q.length < 3) {
@@ -738,7 +734,7 @@
           const startBtn = document.getElementById('tw-start-trip-btn');
           if (startBtn) startBtn.style.display = 'none';
 
-          // Activar SIEMPRE la vista 3D en 3.ª persona y el camión en pantalla
+          // Activar vista 3D limpia a pantalla completa + camión en 3.ª persona
           twSetMapPerspective(true);
           twShowThirdPersonTruck(true);
 
@@ -788,6 +784,16 @@
               () => {},
               { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
             );
+          }
+
+          // Si React no expone window.map, forzamos zoom cercano simulando clics en "+" de Leaflet
+          if (!mapInstance) {
+            const zoomInBtn = document.querySelector('.leaflet-control-zoom-in');
+            if (zoomInBtn) {
+              for (let i = 0; i < 6; i++) {
+                setTimeout(() => zoomInBtn.click(), i * 180);
+              }
+            }
           }
         }
 
