@@ -450,6 +450,14 @@
             ? `${kmLeft.toFixed(1)} km · Rumbo <strong id="tw-live-compass">${dirText}</strong>${tacografo}${accBadge}`
             : `GPS activo · Rumbo <strong id="tw-live-compass">${dirText}</strong>${tacografo}${accBadge} · Límite 90 km/h`;
         }
+
+        async function twStartCompass() {
+          if (twCompassBound) return;
+          try {
+            if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+              const state = await DeviceOrientationEvent.requestPermission();
+              if (state !== 'granted') return;
+            }
             window.addEventListener('deviceorientationabsolute', twOnOrientation, true);
             window.addEventListener('deviceorientation', twOnOrientation, true);
             twCompassBound = true;
@@ -500,54 +508,6 @@
 
           const btn3d = document.getElementById('tw-btn-3d');
           if (btn3d) btn3d.textContent = twIs3dEnabled ? '2D' : '3D';
-        }
-
-        function twRenderLiveBar(speedKmh = 0, kmLeft = 0, minLeft = 0) {
-          let bar = document.getElementById('tw-live-bar');
-          if (!bar) {
-            bar = document.createElement('div');
-            bar.id = 'tw-live-bar';
-            bar.className = 'tw-live-bar';
-            bar.innerHTML = `
-              <div class="tw-live-speed" id="tw-live-speed-box">
-                <span id="tw-live-kmh">0</span>
-                <small>km/h</small>
-              </div>
-              <div class="tw-live-info">
-                <div class="tw-live-eta" id="tw-live-eta">-- min</div>
-                <div class="tw-live-sub" id="tw-live-sub">Navegación de camión activa</div>
-              </div>
-              <div class="tw-live-actions">
-                <button class="tw-btn-sim" id="tw-btn-3d" title="Alternar 2D/3D">2D</button>
-                <button class="tw-btn-sim" id="tw-btn-gps" title="Centrar GPS">📍</button>
-                <button class="tw-btn-stop" id="tw-btn-stop">Salir</button>
-              </div>
-            `;
-            document.body.appendChild(bar);
-            document.getElementById('tw-btn-stop').addEventListener('click', () => stopLiveNavigation(true));
-            document.getElementById('tw-btn-3d').addEventListener('click', () => twSetMapPerspective(!twIs3dEnabled));
-            document.getElementById('tw-btn-gps').addEventListener('click', () => {
-              const mapInstance = window.map || window.twMap;
-              if ('geolocation' in navigator && mapInstance) {
-                navigator.geolocation.getCurrentPosition((pos) => {
-                  mapInstance.setView([pos.coords.latitude, pos.coords.longitude], 17, { animate: true });
-                });
-              }
-            });
-          }
-
-          const speedBox = document.getElementById('tw-live-speed-box');
-          if (speedBox) speedBox.classList.toggle('is-overspeed', speedKmh > 90);
-
-          const h = Math.floor(minLeft / 60);
-          const m = Math.round(minLeft % 60);
-          const active = window.twActiveRoute;
-          document.getElementById('tw-live-kmh').textContent = Math.round(speedKmh);
-          document.getElementById('tw-live-eta').textContent = minLeft > 0 ? (h > 0 ? `${h}h ${m}m` : `${m} min`) : 'En ruta';
-          const dirText = `${twHeadingToCardinal(twCurrentHeading)} ${Math.round(twCurrentHeading)}°`;
-          document.getElementById('tw-live-sub').innerHTML = kmLeft > 0
-            ? `${kmLeft.toFixed(1)} km · Rumbo <strong id="tw-live-compass">${dirText}</strong> · ${active?.orderNames || ''}`
-            : `GPS activo · Rumbo <strong id="tw-live-compass">${dirText}</strong> · Límite 90 km/h`;
         }
 
         function twCleanOriginDestPlaceholders() {
@@ -972,6 +932,7 @@
           twRequestWakeLock();
           twStartCompass();
           twSpeak('Navegación de camión iniciada');
+          const totalKm = route?.totalMeters ? route.totalMeters / 1000 : 0;
           const totalMin = route?.totalSeconds ? route.totalSeconds / 60 : 0;
           twRenderLiveBar(0, totalKm, totalMin);
 
@@ -1052,13 +1013,12 @@
             btn = document.createElement('button');
             btn.id = 'tw-start-trip-btn';
             btn.className = 'tw-start-trip-btn';
-            btn.style.display = 'none';
             btn.innerHTML = '<span>🚀</span><span>Iniciar viaje</span>';
             btn.addEventListener('click', () => startLiveNavigation(false));
             document.body.appendChild(btn);
           }
-          const hasRoute = twHasOriginAndDest();
-          btn.style.display = hasRoute && !twIsNavigating ? 'flex' : 'none';
+          // Mostrar siempre mientras no esté ya navegando (evita que se oculte por cambios del DOM de React)
+          btn.style.display = !twIsNavigating ? 'flex' : 'none';
         }
 
         window.twInjectStartTripButton = injectStartTripButton;
